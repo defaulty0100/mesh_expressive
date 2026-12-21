@@ -122,7 +122,9 @@ internal fun buildCdzPromptText(
             sb.append("- groups: объект {\"G1\": [\"<буква>\", ...], \"G2\": [...]}\n")
             sb.append("- inline / gap (выбор в тексте): объект {\"<номер_пропуска>\": \"<буква>\", ...}\n")
             sb.append("- gap/text/input (ввод в пропуски): объект {\"<номер_пропуска>\": \"<текст>\", ...}\n")
-            sb.append("- table / grid: объект {\"<строка>,<столбец>\": \"<ответ_или_буква>\", ...}\n\n")
+            sb.append("- table (таблица): объект {\"<строка>,<столбец>\": \"<текст>\"} — ключи ровно как в подсказках [ввод r,c] (нумерация строк и столбцов с 0, например \"0,1\"). Заполняй ВСЕ ячейки [ввод ...].\n")
+            sb.append("- grid (сетка): объект {\"<строка>,<столбец>\": \"<буква>\"} — ключи ровно как в подсказках [выбор r,c]/[ввод r,c] (например \"1,2\"). Для ячейки с выбором укажи букву варианта (или массив букв, если можно выбрать несколько), для ручного ввода — текст. Заполняй ВСЕ ячейки для ввода.\n\n")
+            sb.append("ВАЖНО: для table/grid нельзя возвращать пустой объект или пропускать задание — координаты бери из подсказок задания, а не придумывай свою нумерацию.\n\n")
         }
     }
 
@@ -252,6 +254,7 @@ internal fun buildCdzPromptText(
                         sb.append("    ").append(cols.joinToString(" | ")).append('\n')
                     }
                     if (mode == CdzPromptMode.SCRIPT && inputCoords.isNotEmpty()) {
+                        sb.append("  Заполни все ячейки [ввод ...]. Ответ — объект с ключами \"строка,столбец\" (с 0), например {\"${inputCoords.first()}\": \"<ответ>\"}.\n")
                         sb.append("  Тип answer: словарь {${inputCoords.joinToString(", ") { "\"$it\": \"<ответ>\"" }}}\n")
                     }
                 }
@@ -286,6 +289,7 @@ internal fun buildCdzPromptText(
                         sb.append("    ").append(rowStr).append('\n')
                     }
                     if (mode == CdzPromptMode.SCRIPT && formatHints.isNotEmpty()) {
+                        sb.append("  Заполни все ячейки [выбор ...]/[ввод ...]. Ключи бери ровно из подсказок (\"строка,столбец\"), для выбора — буква варианта (a, b, ...) или массив букв, для ввода — текст.\n")
                         sb.append("  Тип answer: словарь {${formatHints.joinToString(", ")}}\n")
                     }
                 }
@@ -736,63 +740,48 @@ private fun convertTaskAnswer(
         task.type == "answer/table" -> {
             val table = parseTable(task.answer)
                 ?: return null to "Задание $taskNum: таблица не найдена"
-            val values = LinkedHashMap<Pair<Int, Int>, String>()
-            when (raw) {
-                is JSONObject -> {
-                    val keys = raw.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        val coord = parseCoordKey(k) ?: continue
-                        if (!table.isInput(coord.first, coord.second)) continue
-                        val text = rawToString(raw.opt(k)).trim()
-                        if (text.isNotEmpty()) values[coord] = text
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until raw.length()) {
-                        val cellObj = raw.optJSONObject(i) ?: continue
-                        val r = cellObj.optInt("row", -1)
-                        val c = cellObj.optInt("col", cellObj.optInt("column", -1))
-                        if (r >= 0 && c >= 0 && table.isInput(r, c)) {
-                            val text = rawToString(cellObj.opt("value") ?: cellObj.opt("answer")).trim()
-                            if (text.isNotEmpty()) values[r to c] = text
-                        }
-                    }
-                }
-                else -> return null to "Задание $taskNum: для таблицы ожидается объект {\"r,c\": \"текст\"}"
+            val entries = extractCellEntries(raw)
+            val example = tableExampleCoord(table)
+            if (entries.isEmpty()) {
+                return null to "Задание $taskNum: для таблицы ожидается объект {\"строка,столбец\": \"ответ\"}, например {\"$example\": \"ответ\"} (координаты от 0)"
+            }
+            val direct = tableValuesFromEntries(table, entries, shift = 0)
+            val shifted = tableValuesFromEntries(table, entries, shift = 1)
+            val hasZero = entries.any { it.row == 0 || it.column == 0 }
+            val values = when {
+                hasZero && direct.isNotEmpty() -> direct
+                shifted.size > direct.size -> shifted
+                direct.isNotEmpty() -> direct
+                shifted.isNotEmpty() -> shifted
+                else -> direct
             }
             if (values.isEmpty()) {
-                return null to "Задание $taskNum: ни одна ячейка таблицы не заполнена"
+                return null to "Задание $taskNum: ни одна ячейка таблицы не заполнена (получено значений: ${entries.size}; нужны координаты ячеек [ввод ...] в формате \"строка,столбец\", например \"$example\")"
             }
             tableAnswer(task.type, values) to null
         }
         task.type == "answer/grid" -> {
             val grid = parseGrid(task.answer)
                 ?: return null to "Задание $taskNum: сетка не найдена"
-            val obj = raw as? JSONObject
-                ?: return null to "Задание $taskNum: для сетки ожидается JSON-объект {\"r,c\": ...}"
-            val values = LinkedHashMap<Pair<Int, Int>, CdzGridValue>()
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val coord = parseCoordKey(k) ?: continue
-                val cell = grid.cell(coord.first, coord.second) ?: continue
-                if (!cell.input) continue
-                val v = obj.opt(k)
-                if (cell.options.isNotEmpty()) {
-                    val pickedIds = toItemList(v).mapNotNull { resolveOption(it, cell.options)?.id }.distinct()
-                    if (pickedIds.isNotEmpty()) {
-                        values[coord] = CdzGridValue(optionIds = pickedIds)
-                    }
-                } else {
-                    val text = rawToString(v).trim()
-                    if (text.isNotEmpty()) {
-                        values[coord] = CdzGridValue(manual = text)
-                    }
-                }
+            val entries = extractCellEntries(raw)
+            val example = gridExampleKey(grid)
+            if (entries.isEmpty()) {
+                return null to "Задание $taskNum: для сетки ожидается объект {\"строка,столбец\": \"буква или текст\"}, например {\"$example\": \"a\"}"
+            }
+            val direct = gridValuesFromEntries(grid, entries, GridCoordMode.DIRECT)
+            val zeroBased = gridValuesFromEntries(grid, entries, GridCoordMode.ZERO_BASED_INDEX)
+            val ordinal = gridValuesFromEntries(grid, entries, GridCoordMode.ONE_BASED_INDEX)
+            val hasZero = entries.any { it.row == 0 || it.column == 0 }
+            val values = when {
+                hasZero && zeroBased.isNotEmpty() -> zeroBased
+                direct.isNotEmpty() && direct.size >= zeroBased.size && direct.size >= ordinal.size -> direct
+                ordinal.isNotEmpty() && ordinal.size > zeroBased.size -> ordinal
+                zeroBased.isNotEmpty() -> zeroBased
+                ordinal.isNotEmpty() -> ordinal
+                else -> direct
             }
             if (values.isEmpty()) {
-                return null to "Задание $taskNum: ни одна ячейка сетки не заполнена"
+                return null to "Задание $taskNum: ни одна ячейка сетки не заполнена (получено значений: ${entries.size}; нужны координаты ячеек [выбор ...]/[ввод ...] в формате \"строка,столбец\", например \"$example\")"
             }
             gridAnswer(task.type, values, grid) to null
         }
@@ -980,14 +969,332 @@ private fun resolveGroup(raw: String, groups: List<CdzOption>): CdzOption? {
     return groups.firstOrNull { it.label().trim().equals(t, ignoreCase = true) }
 }
 
+private const val COORD_ROW_LABEL = """(?:row|r|строка|стр)"""
+private const val COORD_COL_LABEL = """(?:column|col|c|столбец|столб|стлб|ст)"""
+
 private fun parseCoordKey(key: String): Pair<Int, Int>? {
-    val parts = key.trim().split(',', ';', ':', 'x', 'X')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
+    val raw = key.trim().trim('(', ')', '[', ']', '{', '}').trim()
+    if (raw.isEmpty()) return null
+    if (Regex("""-\s*\d""").containsMatchIn(raw)) return null
+
+    val rowFirst = Regex(
+        """^(?:(?:cell|ячейка|table|таблица)\s*[#№]?\s*)?$COORD_ROW_LABEL\s*[:=]?\s*[#№]?\s*(\d+)\s*[,;:_\-\s]?\s*$COORD_COL_LABEL\s*[:=]?\s*[#№]?\s*(\d+)$""",
+        RegexOption.IGNORE_CASE
+    ).find(raw)
+    if (rowFirst != null) {
+        val r = rowFirst.groupValues[1].toIntOrNull()
+        val c = rowFirst.groupValues[2].toIntOrNull()
+        if (r != null && c != null) return r to c
+    }
+
+    val colFirst = Regex(
+        """^$COORD_COL_LABEL\s*[:=]?\s*[#№]?\s*(\d+)\s*[,;:_\-\s]?\s*$COORD_ROW_LABEL\s*[:=]?\s*[#№]?\s*(\d+)$""",
+        RegexOption.IGNORE_CASE
+    ).find(raw)
+    if (colFirst != null) {
+        val c = colFirst.groupValues[1].toIntOrNull()
+        val r = colFirst.groupValues[2].toIntOrNull()
+        if (r != null && c != null) return r to c
+    }
+
+    val parts = raw.split(Regex("""[\s,;:xX/|_\-]+""")).filter { it.isNotEmpty() }
     if (parts.size != 2) return null
     val r = parts[0].toIntOrNull() ?: return null
     val c = parts[1].toIntOrNull() ?: return null
     return r to c
+}
+
+private fun parseRowIndexKey(key: String): Int? {
+    val raw = key.trim().trim('[', ']', '(', ')')
+    raw.toIntOrNull()?.let { return it.takeIf { v -> v >= 0 } }
+    return Regex(
+        """^$COORD_ROW_LABEL\s*[:=]?\s*[#№]?\s*(\d+)$""",
+        RegexOption.IGNORE_CASE
+    ).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it >= 0 }
+}
+
+private fun parseColumnIndexKey(key: String): Int? {
+    val raw = key.trim().trim('[', ']', '(', ')')
+    raw.toIntOrNull()?.let { return it.takeIf { v -> v >= 0 } }
+    return Regex(
+        """^$COORD_COL_LABEL\s*[:=]?\s*[#№]?\s*(\d+)$""",
+        RegexOption.IGNORE_CASE
+    ).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it >= 0 }
+}
+
+private fun jsonKeys(obj: JSONObject): List<String> {
+    val out = mutableListOf<String>()
+    val iterator = obj.keys()
+    while (iterator.hasNext()) out += iterator.next()
+    return out
+}
+
+private fun objValueIgnoreCase(obj: JSONObject, names: Set<String>): Any? {
+    for (key in jsonKeys(obj)) {
+        if (key.trim().lowercase() !in names) continue
+        if (!obj.has(key) || obj.isNull(key)) continue
+        val value = obj.opt(key)
+        if (value != null && value !== JSONObject.NULL) return value
+    }
+    return null
+}
+
+private fun indexFromValue(value: Any?): Int? = when (value) {
+    is Number -> value.toInt()
+    is String -> value.trim().toIntOrNull()
+    else -> null
+}
+
+private val ROW_FIELD_NAMES = setOf(
+    "row", "r", "строка", "стр", "rowindex", "row_index", "номер_строки"
+)
+private val COL_FIELD_NAMES = setOf(
+    "column", "col", "c", "столбец", "столб", "стлб", "ст",
+    "columnindex", "column_index", "col_index", "номер_столбца"
+)
+private val CELL_WRAPPER_KEYS = setOf("cells", "rows", "table", "values", "grid", "data", "answers")
+private val CELL_TEXT_FIELD_NAMES = setOf("value", "answer", "text", "content", "val", "string")
+
+private data class RawCellEntry(
+    val row: Int,
+    val column: Int,
+    val value: Any?,
+)
+
+/**
+ * Приводит ответ ИИ для таблицы/сетки к списку ячеек.
+ *
+ * Поддерживает плоские ключи (`"0,1"`, `"r0c1"`, `"строка 1 столбец 2"`),
+ * вложенные объекты (`{"0":{"1":"x"}}`, `{"r1":{"c2":"x"}}`), массивы
+ * объектов `{row, column, value/answer/option}` и обёртки `{"cells": ...}`.
+ */
+private fun extractCellEntries(raw: Any?): List<RawCellEntry> {
+    val out = mutableListOf<RawCellEntry>()
+    when (raw) {
+        null, JSONObject.NULL -> Unit
+        is JSONObject -> {
+            val keys = jsonKeys(raw)
+            if (keys.size == 1) {
+                val only = keys.first()
+                val lower = only.trim().lowercase()
+                if (lower in CELL_WRAPPER_KEYS) {
+                    val inner = raw.opt(only)
+                    if (inner is JSONObject || inner is JSONArray) {
+                        return extractCellEntries(inner)
+                    }
+                }
+                parseCoordKey(only)?.let { coord ->
+                    return listOf(RawCellEntry(coord.first, coord.second, raw.opt(only)))
+                }
+            }
+
+            val objectRow = indexFromValue(objValueIgnoreCase(raw, ROW_FIELD_NAMES))
+            val objectCol = indexFromValue(objValueIgnoreCase(raw, COL_FIELD_NAMES))
+            if (objectRow != null && objectCol != null) {
+                return listOf(RawCellEntry(objectRow, objectCol, raw))
+            }
+
+            for (key in keys) {
+                val value = raw.opt(key)
+                val coord = parseCoordKey(key)
+                if (coord != null) {
+                    out += RawCellEntry(coord.first, coord.second, value)
+                    continue
+                }
+                val rowIdx = parseRowIndexKey(key)
+                if (rowIdx != null && value is JSONObject) {
+                    for (colKey in jsonKeys(value)) {
+                        val colIdx = parseColumnIndexKey(colKey) ?: continue
+                        out += RawCellEntry(rowIdx, colIdx, value.opt(colKey))
+                    }
+                    continue
+                }
+                val lower = key.trim().lowercase()
+                if (lower in CELL_WRAPPER_KEYS && (value is JSONObject || value is JSONArray)) {
+                    out += extractCellEntries(value)
+                }
+            }
+        }
+        is JSONArray -> {
+            for (index in 0 until raw.length()) {
+                when (val item = raw.opt(index)) {
+                    is JSONObject -> {
+                        val row = indexFromValue(objValueIgnoreCase(item, ROW_FIELD_NAMES))
+                        val col = indexFromValue(objValueIgnoreCase(item, COL_FIELD_NAMES))
+                        if (row != null && col != null) {
+                            out += RawCellEntry(row, col, item)
+                        } else {
+                            out += extractCellEntries(item)
+                        }
+                    }
+                    is JSONArray -> {
+                        if (item.length() >= 3) {
+                            val row = indexFromValue(item.opt(0))
+                            val col = indexFromValue(item.opt(1))
+                            if (row != null && col != null) {
+                                out += RawCellEntry(row, col, item.opt(2))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+private fun tableCellText(raw: Any?): String = when (raw) {
+    null, JSONObject.NULL -> ""
+    is JSONObject -> {
+        val value = objValueIgnoreCase(raw, CELL_TEXT_FIELD_NAMES)
+        if (value != null) {
+            tableCellText(value)
+        } else {
+            // Служебный объект ячейки с row/column без текста — не выводим JSON как ответ.
+            val nestedKeys = jsonKeys(raw)
+            val single = nestedKeys.singleOrNull()
+            if (single != null && nestedKeys.size == 1 &&
+                single.trim().lowercase() !in ROW_FIELD_NAMES &&
+                single.trim().lowercase() !in COL_FIELD_NAMES
+            ) {
+                tableCellText(raw.opt(single))
+            } else {
+                ""
+            }
+        }
+    }
+    is JSONArray -> (0 until raw.length())
+        .map { tableCellText(raw.opt(it)) }
+        .filter { it.isNotBlank() }
+        .joinToString("; ")
+    else -> rawToString(raw)
+}.trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+
+private fun tableValuesFromEntries(
+    table: CdzTable,
+    entries: List<RawCellEntry>,
+    shift: Int,
+): LinkedHashMap<Pair<Int, Int>, String> {
+    val values = LinkedHashMap<Pair<Int, Int>, String>()
+    for (entry in entries) {
+        val row = entry.row - shift
+        val column = entry.column - shift
+        if (row < 0 || column < 0) continue
+        if (!table.isInput(row, column)) continue
+        val text = tableCellText(entry.value).trim()
+        if (text.isNotEmpty()) values[row to column] = text
+    }
+    return values
+}
+
+private fun tableExampleCoord(table: CdzTable): String {
+    val first = table.inputCells.minWithOrNull(
+        compareBy<Pair<Int, Int>>({ it.first }, { it.second })
+    )
+    return first?.let { "${it.first},${it.second}" } ?: "0,0"
+}
+
+private enum class GridCoordMode {
+    DIRECT,
+    ZERO_BASED_INDEX,
+    ONE_BASED_INDEX,
+}
+
+private fun gridCoordFor(
+    grid: CdzGrid,
+    entry: RawCellEntry,
+    mode: GridCoordMode,
+): Pair<Int, Int>? {
+    return when (mode) {
+        GridCoordMode.DIRECT -> entry.row to entry.column
+        GridCoordMode.ZERO_BASED_INDEX -> {
+            val row = grid.rows.getOrNull(entry.row) ?: return null
+            val column = grid.columns.getOrNull(entry.column) ?: return null
+            row to column
+        }
+        GridCoordMode.ONE_BASED_INDEX -> {
+            if (entry.row < 1 || entry.column < 1) return null
+            val row = grid.rows.getOrNull(entry.row - 1) ?: return null
+            val column = grid.columns.getOrNull(entry.column - 1) ?: return null
+            row to column
+        }
+    }
+}
+
+private val GRID_OPTION_KEYS = listOf(
+    "option_ids", "options_ids", "ids", "option_id",
+    "option", "options", "letter", "letters", "selected",
+    "value", "answer", "text", "string", "id"
+)
+
+private fun gridOptionCandidates(raw: Any?): List<Any?> {
+    if (raw == null || raw === JSONObject.NULL) return emptyList()
+    return when (raw) {
+        is JSONObject -> {
+            val out = mutableListOf<Any?>()
+            for (key in GRID_OPTION_KEYS) {
+                val value = objValueIgnoreCase(raw, setOf(key))
+                if (value != null) out += value
+            }
+            out += raw
+            out
+        }
+        is JSONArray -> {
+            val out = mutableListOf<Any?>()
+            out += raw
+            for (index in 0 until raw.length()) {
+                val item = raw.opt(index)
+                if (item is JSONObject) out.addAll(gridOptionCandidates(item))
+            }
+            out
+        }
+        else -> listOf(raw)
+    }
+}
+
+private fun resolveGridCellValue(cell: CdzGridCell, raw: Any?): CdzGridValue? {
+    if (raw == null || raw === JSONObject.NULL) return null
+    if (cell.options.isNotEmpty()) {
+        var picked = emptyList<String>()
+        for (candidate in gridOptionCandidates(raw)) {
+            val direct = resolveOption(candidate, cell.options)
+            if (direct != null) {
+                picked = listOf(direct.id)
+                break
+            }
+            picked = toItemList(candidate)
+                .mapNotNull { resolveOption(it, cell.options)?.id }
+                .distinct()
+            if (picked.isNotEmpty()) break
+        }
+        if (picked.isEmpty()) return null
+        val limited = if (cell.multiple) picked else picked.take(1)
+        return CdzGridValue(optionIds = limited)
+    }
+    val text = tableCellText(raw).trim()
+    if (text.isEmpty()) return null
+    return CdzGridValue(manual = text)
+}
+
+private fun gridValuesFromEntries(
+    grid: CdzGrid,
+    entries: List<RawCellEntry>,
+    mode: GridCoordMode,
+): LinkedHashMap<Pair<Int, Int>, CdzGridValue> {
+    val values = LinkedHashMap<Pair<Int, Int>, CdzGridValue>()
+    for (entry in entries) {
+        val coord = gridCoordFor(grid, entry, mode) ?: continue
+        val cell = grid.cell(coord.first, coord.second) ?: continue
+        if (!cell.input) continue
+        val value = resolveGridCellValue(cell, entry.value) ?: continue
+        values[coord] = value
+    }
+    return values
+}
+
+private fun gridExampleKey(grid: CdzGrid): String {
+    val input = grid.cells.values.firstOrNull { it.input } ?: return "1,1"
+    return "${input.row},${input.column}"
 }
 
 private fun indexToLetter(index: Int): String {

@@ -470,11 +470,13 @@ class CdzSolveClient private constructor(
                     ?: sanitizeErrForLog(firstErr).takeIf { it.isNotBlank() }
                 val treatAsInvalidLink = if (allowEmptyFallback && lrsBody != null) {
                     // Когда разрешены fallback-запросы ("" / "{}"), не маскируем реальный ответ
-                    // fallback-а устаревшей LRS-ошибкой с первого запроса.
-                    isInvalidLaunchLink422(response.code(), rawErr)
+                    // fallback-а устаревшей LRS-ошибкой с первого запроса, но если сервер
+                    // отклонил и сам fallback с HTTP 422 — ссылку всё равно пора обновить.
+                    isInvalidLaunchLink422(response.code(), rawErr) || response.code() == 422
                 } else {
                     isInvalidLaunchLink422(response.code(), rawErr.ifBlank { firstErr }) ||
-                        isInvalidLaunchLink422(firstCode, firstErr)
+                        isInvalidLaunchLink422(firstCode, firstErr) ||
+                        (response.code() == 422 && lrsBody != null)
                 }
                 if (treatAsInvalidLink) {
                     throw CdzInvalidLaunchLinkException(

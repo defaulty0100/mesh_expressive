@@ -113,6 +113,90 @@ class CdzResultAnswersTest {
     }
 
     @Test
+    fun `json null number and string are treated as missing answers`() {
+        val scalarNulls = JSONObject()
+            .put("number", JSONObject.NULL)
+            .put("string", JSONObject.NULL)
+        val arrayNulls = JSONObject()
+            .put("number", JSONArray().put(JSONObject.NULL))
+            .put("string", JSONArray().put(JSONObject.NULL))
+
+        assertEquals(emptyList<String>(), textAnswers(scalarNulls))
+        assertEquals(emptyList<String>(), textAnswers(arrayNulls))
+        assertFalse(hasVisibleAnswer(scalarNulls))
+        assertFalse(hasVisibleAnswer(arrayNulls))
+        assertFalse(hasAnswer(JSONObject().put("@answer_type", "answer/number").put("number", JSONObject.NULL)))
+        assertFalse(hasAnswer(JSONObject().put("@answer_type", "answer/string").put("string", JSONObject.NULL)))
+        assertEquals("", textAnswer(scalarNulls))
+        assertNull(
+            visibleCorrectAnswer(JSONObject().put("right_answer", scalarNulls), null)
+        )
+    }
+
+    @Test
+    fun `mixed arrays keep real values and skip json null`() {
+        val answer = JSONObject()
+            .put("number", JSONArray().put("48").put(JSONObject.NULL))
+            .put("string", JSONArray().put(JSONObject.NULL).put("ответ"))
+
+        assertEquals(listOf("ответ", "48"), textAnswers(answer))
+        assertTrue(hasVisibleAnswer(answer))
+        assertEquals("ответ", textAnswer(answer))
+    }
+
+    @Test
+    fun `grid and table cells with json null stubs are not visible answers`() {
+        val grid = JSONObject().put(
+            "cells",
+            JSONArray().put(
+                JSONObject()
+                    .put("row", 1)
+                    .put("column", 1)
+                    .put("option_id", JSONObject.NULL)
+                    .put("answer", JSONObject.NULL)
+            )
+        )
+        val table = JSONObject().put(
+            "cells",
+            JSONObject().put("0", JSONObject().put("0", JSONArray().put(JSONObject.NULL)))
+        )
+
+        assertFalse(hasAnswer(grid))
+        assertFalse(hasVisibleAnswer(grid))
+        assertFalse(hasAnswer(table))
+        assertFalse(hasVisibleAnswer(table))
+    }
+
+    @Test
+    fun `renderable answer requires payload that will actually draw something`() {
+        val answer = JSONObject()
+            .put("type", "answer/single")
+            .put(
+                "options",
+                JSONArray().put(
+                    JSONObject().put("id", "opt-1").put("text", "Вариант 1")
+                )
+            )
+
+        assertTrue(hasRenderableAnswer(answer, JSONObject().put("id", "opt-1")))
+        assertFalse(hasRenderableAnswer(answer, JSONObject().put("id", JSONObject.NULL)))
+        assertFalse(hasRenderableAnswer(answer, JSONObject().put("id", "unknown")))
+        assertFalse(
+            hasRenderableAnswer(
+                JSONObject().put("type", "answer/number"),
+                JSONObject().put("number", JSONObject.NULL)
+            )
+        )
+        assertFalse(hasRenderableAnswer(answer, JSONObject().put("@answer_type", "answer/string").put("string", JSONObject.NULL)))
+        assertTrue(
+            hasRenderableAnswer(
+                JSONObject().put("type", "answer/number"),
+                JSONObject().put("number", "48")
+            )
+        )
+    }
+
+    @Test
     fun `cdz attempt result dto deserializes null user_answer without JsonObject crash`() {
         val json = """
             {

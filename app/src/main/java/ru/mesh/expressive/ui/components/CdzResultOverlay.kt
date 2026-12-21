@@ -85,9 +85,10 @@ import ru.mesh.expressive.feature.cdz.CdzRichText
 import ru.mesh.expressive.feature.cdz.CdzTableResult
 import ru.mesh.expressive.feature.cdz.answerType
 import ru.mesh.expressive.feature.cdz.gapAnswers
-import ru.mesh.expressive.feature.cdz.hasVisibleAnswer
+import ru.mesh.expressive.feature.cdz.hasRenderableAnswer
 import ru.mesh.expressive.feature.cdz.imageGapPositions
 import ru.mesh.expressive.feature.cdz.imageGapSelection
+import ru.mesh.expressive.feature.cdz.visibleString
 import ru.mesh.expressive.feature.cdz.inlineSelections
 import ru.mesh.expressive.feature.cdz.label
 import ru.mesh.expressive.feature.cdz.parseGrid
@@ -631,12 +632,13 @@ private fun CdzTaskCard(task: CdzResultTaskView) {
         status = if (awaitingReview) "not_checked" else task.status,
         isDark = isDark,
     )
-    val userAnswer = task.userAnswer?.takeIf { hasVisibleAnswer(it) }
+    val userAnswer = task.userAnswer?.takeIf { hasRenderableAnswer(task.answer, it) }
     val correctAnswer = remember(task.answer, task.feedback, awaitingReview, correctness) {
         if (awaitingReview || correctness.equals("CORRECT", ignoreCase = true)) {
             null
         } else {
             visibleCorrectAnswer(task.answer, task.feedback)
+                ?.takeIf { hasRenderableAnswer(task.answer, it) }
         }
     }
 
@@ -771,7 +773,7 @@ private fun ResultAnswerPayload(
     answer: JSONObject,
     payload: JSONObject,
 ) {
-    val type = answerType(answer).ifBlank { payload.optString("@answer_type") }
+    val type = answerType(answer).ifBlank { payload.visibleString("@answer_type").orEmpty() }
     val options = remember(answer) { parseOptions(answer) }
     val optionById = remember(options) { options.associateBy { it.id } }
     val optionOrder = remember(options) { options.withIndex().associate { (index, option) -> option.id to index } }
@@ -781,15 +783,13 @@ private fun ResultAnswerPayload(
             val ids = remember(payload) {
                 buildList {
                     payload.optJSONArray("ids")?.let { ids ->
-                        for (index in 0 until ids.length()) add(ids.optString(index).trim())
+                        for (index in 0 until ids.length()) ids.visibleString(index)?.let(::add)
                     }
                     payload.optJSONArray("options_ids")?.let { ids ->
-                        for (index in 0 until ids.length()) add(ids.optString(index).trim())
+                        for (index in 0 until ids.length()) ids.visibleString(index)?.let(::add)
                     }
-                    val singleId = payload.optString("id").trim()
-                    if (singleId.isNotBlank()) add(singleId)
-                }.filter { it.isNotBlank() }
-                    .distinct()
+                    payload.visibleString("id")?.let(::add)
+                }.distinct()
                     .sortedBy { optionOrder[it] ?: Int.MAX_VALUE }
             }
             ids.forEach { id -> OptionLine(optionById[id]) }
@@ -807,7 +807,7 @@ private fun ResultAnswerPayload(
                 buildList {
                     for (index in 0 until grouped.length()) {
                         val group = grouped.optJSONObject(index) ?: continue
-                        val groupId = group.optString("order_group_id").trim()
+                        val groupId = group.visibleString("order_group_id").orEmpty()
                         val ids = idArray(group.optJSONArray("ids_order"))
                         val items = ids.mapNotNull { id ->
                             groupOptions[groupId]?.options?.firstOrNull { it.id == id } ?: optionById[id]
@@ -847,9 +847,8 @@ private fun ResultAnswerPayload(
                 buildList {
                     for (index in 0 until grouped.length()) {
                         val group = grouped.optJSONObject(index) ?: continue
-                        val groupId = group.optString("order_group_id").ifBlank {
-                            group.optString("group_id")
-                        }
+                        val groupId = group.visibleString("order_group_id")
+                            ?: group.visibleString("group_id").orEmpty()
                         val ids = idArray(
                             group.optJSONArray("options_ids") ?: group.optJSONArray("ids")
                         )
@@ -1005,8 +1004,7 @@ private fun OptionLine(
 private fun idArray(array: JSONArray?): List<String> {
     if (array == null) return emptyList()
     return (0 until array.length())
-        .map { array.optString(it).trim() }
-        .filter { it.isNotBlank() }
+        .mapNotNull { array.visibleString(it) }
 }
 
 private data class TaskStatusMeta(
@@ -1057,10 +1055,11 @@ private fun formatCdzAnswersText(
         val correctness = task.feedback?.optString("correctness").orEmpty()
         val correctPayload = if (!awaitingReview && !correctness.equals("CORRECT", ignoreCase = true)) {
             visibleCorrectAnswer(task.answer, task.feedback)
+                ?.takeIf { hasRenderableAnswer(task.answer, it) }
         } else {
             null
         }
-        val userPayload = task.userAnswer?.takeIf { hasVisibleAnswer(it) }
+        val userPayload = task.userAnswer?.takeIf { hasRenderableAnswer(task.answer, it) }
         val payload = correctPayload ?: userPayload
         val prefix = if (correctPayload != null) "Правильный ответ" else "Ответ"
         val lines = if (payload != null) extractPayloadTextLines(task.answer, payload) else emptyList()
@@ -1080,7 +1079,7 @@ private fun extractPayloadTextLines(
     answer: JSONObject,
     payload: JSONObject,
 ): List<String> {
-    val type = answerType(answer).ifBlank { payload.optString("@answer_type") }
+    val type = answerType(answer).ifBlank { payload.visibleString("@answer_type").orEmpty() }
     val options = parseOptions(answer)
     val optionById = options.associateBy { it.id }
     val optionOrder = options.withIndex().associate { (index, option) -> option.id to index }
@@ -1091,15 +1090,13 @@ private fun extractPayloadTextLines(
         "answer/single", "answer/multiple" -> {
             val ids = buildList {
                 payload.optJSONArray("ids")?.let { arr ->
-                    for (i in 0 until arr.length()) add(arr.optString(i).trim())
+                    for (i in 0 until arr.length()) arr.visibleString(i)?.let(::add)
                 }
                 payload.optJSONArray("options_ids")?.let { arr ->
-                    for (i in 0 until arr.length()) add(arr.optString(i).trim())
+                    for (i in 0 until arr.length()) arr.visibleString(i)?.let(::add)
                 }
-                val singleId = payload.optString("id").trim()
-                if (singleId.isNotBlank()) add(singleId)
-            }.filter { it.isNotBlank() }
-                .distinct()
+                payload.visibleString("id")?.let(::add)
+            }.distinct()
                 .sortedBy { optionOrder[it] ?: Int.MAX_VALUE }
             ids.map { id -> optionText(optionById[id], id) }
         }
@@ -1116,7 +1113,7 @@ private fun extractPayloadTextLines(
             buildList {
                 for (i in 0 until grouped.length()) {
                     val group = grouped.optJSONObject(i) ?: continue
-                    val groupId = group.optString("order_group_id").trim()
+                    val groupId = group.visibleString("order_group_id").orEmpty()
                     val ids = idArray(group.optJSONArray("ids_order"))
                     val items = ids.map { id ->
                         val opt = groupOptions[groupId]?.options?.firstOrNull { it.id == id } ?: optionById[id]
@@ -1140,7 +1137,8 @@ private fun extractPayloadTextLines(
             buildList {
                 for (i in 0 until grouped.length()) {
                     val group = grouped.optJSONObject(i) ?: continue
-                    val groupId = group.optString("order_group_id").ifBlank { group.optString("group_id") }
+                    val groupId = group.visibleString("order_group_id")
+                        ?: group.visibleString("group_id").orEmpty()
                     val ids = idArray(group.optJSONArray("options_ids") ?: group.optJSONArray("ids"))
                     val groupLabel = optionById[groupId]?.label()?.takeIf { it.isNotBlank() } ?: "Группа ${i + 1}"
                     val items = ids.map { id -> optionText(optionById[id], id) }

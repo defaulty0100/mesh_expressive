@@ -256,7 +256,16 @@ fun CdzNativeScreen(
                 aiScriptText = answer
                 hasCachedAiResponse = true
                 aiApplyingScript = true
-                val report = viewModel.applyAndSaveAiScriptAnswers(answer, tasks)
+                val delayPerTaskSec = if (viewModel.aiGradualInsert) {
+                    viewModel.aiPerTaskDelaySec(tasks.size)
+                } else {
+                    0
+                }
+                val report = viewModel.applyAndSaveAiScriptAnswers(
+                    rawScript = answer,
+                    targetTasks = tasks,
+                    delayPerTaskSec = delayPerTaskSec,
+                )
                 aiReport = report
                 val message = report.fatalError
                     ?: "ИИ сохранил ${report.savedCount} из ${report.totalAttempted}"
@@ -593,6 +602,8 @@ fun CdzNativeScreen(
                 delayedSendStatus = viewModel.delayedSendStatus,
                 autoSolveDurationMinutes = viewModel.autoSolveDurationMinutes,
                 onAutoSolveDurationChange = viewModel::setAutoSolveDuration,
+                aiGradualInsert = viewModel.aiGradualInsert,
+                onAiGradualInsertChange = viewModel::updateAiGradualInsert,
                 onRegenerateAi = if (aiEndpoint != null) {
                     { solveWithAi(force = true) }
                 } else {
@@ -628,11 +639,7 @@ fun CdzNativeScreen(
                     aiReport = null
                     coroutineScope.launch {
                         try {
-                            val delaySec = if (viewModel.autoSolveDurationMinutes > 0) {
-                                ((viewModel.autoSolveDurationMinutes * 60) / activeAiTasks.size.coerceAtLeast(1)).coerceAtLeast(3)
-                            } else {
-                                15
-                            }
+                            val delaySec = viewModel.aiPerTaskDelaySec(activeAiTasks.size)
                             val res = viewModel.applyAndSaveAiScriptAnswers(
                                 rawScript = aiScriptText,
                                 targetTasks = activeAiTasks,

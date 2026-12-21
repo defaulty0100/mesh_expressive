@@ -186,6 +186,16 @@ class SessionManager(context: Context) {
             }.apply()
         }
 
+    /** Постепенно вставлять ответы ИИ в ЦДЗ (по кнопке-молнии), а не все сразу. */
+    var aiGradualCdzInsert: Boolean
+        get() = prefs.getBoolean("ai_gradual_cdz_insert", false)
+        set(value) = prefs.edit().putBoolean("ai_gradual_cdz_insert", value).apply()
+
+    /** Время (мин) постепенного заполнения ЦДЗ; 0 = авто (~15с на задание). */
+    var aiGradualCdzMinutes: Int
+        get() = prefs.getInt("ai_gradual_cdz_minutes", 0).coerceIn(0, 60)
+        set(value) = prefs.edit().putInt("ai_gradual_cdz_minutes", value.coerceIn(0, 60)).apply()
+
     var customRegionUrl: String?
         get() = prefs.getString("custom_region_url", null)
         set(value) {

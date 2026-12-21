@@ -171,6 +171,8 @@ fun SettingsScreen(
     var aiEditorVisible by remember { mutableStateOf(false) }
     var aiEditingEndpoint by remember { mutableStateOf<AiEndpoint?>(null) }
     var aiDeletingEndpoint by remember { mutableStateOf<AiEndpoint?>(null) }
+    var aiGradualCdzInsert by remember { mutableStateOf(viewModel.sessionManager.aiGradualCdzInsert) }
+    var aiGradualCdzMinutes by remember { mutableIntStateOf(viewModel.sessionManager.aiGradualCdzMinutes) }
 
     val wallpaperPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1557,6 +1559,16 @@ fun SettingsScreen(
         if (selectedSettingsTab.first == "AI") {
             aiSettingsItems(
                 config = aiConfig,
+                gradualCdzInsert = aiGradualCdzInsert,
+                onGradualCdzInsertChange = { enabled ->
+                    aiGradualCdzInsert = enabled
+                    viewModel.sessionManager.aiGradualCdzInsert = enabled
+                },
+                gradualCdzMinutes = aiGradualCdzMinutes,
+                onGradualCdzMinutesChange = { minutes ->
+                    aiGradualCdzMinutes = minutes
+                    viewModel.sessionManager.aiGradualCdzMinutes = minutes
+                },
                 onAdd = {
                     aiEditingEndpoint = null
                     aiEditorVisible = true

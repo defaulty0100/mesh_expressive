@@ -3663,7 +3663,13 @@ class MeshMainViewModel(
                 materialUuid = lastTestMaterialUuid,
                 lessonId = lastTestLessonId,
             )
-        }.getOrDefault(raw)
+        }.getOrElse { err ->
+            ru.mesh.expressive.util.RegionDiagnosticsLog.log(
+                "CDZ_LAUNCH",
+                "refreshActiveTestLaunchUrl failed: ${err.javaClass.simpleName}: ${err.message?.take(120)}"
+            )
+            return null
+        }
         val effectiveUrl = resolvedUrl.ifBlank { raw }
         val nativeTargetUrl = ru.mesh.expressive.data.repository.CdzSolveClient.resolveNativeTargetUrl(
             context = ru.mesh.expressive.MeshApplication.appContext,
