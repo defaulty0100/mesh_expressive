@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1349,6 +1350,22 @@ fun SettingsScreen(
             }
         }
 
+        // 6. Section: Сервисы
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SettingsSectionHeader("Сервисы")
+                ExpressiveSegmentedCard(index = 0, count = 1) {
+                    SettingsActionRow(
+                        icon = Icons.Rounded.School,
+                        title = "Сферум",
+                        subtitle = "Учебный профиль, Сферум ID и электронный дневник",
+                        accentIcon = true,
+                        onClick = { openSferumInMax(context) }
+                    )
+                }
+            }
+        }
+
         } // end STUDY
 
         if (selectedSettingsTab.first == "NOTIFICATIONS") {
@@ -2198,6 +2215,19 @@ fun SettingsScreen(
                 aiDeletingEndpoint = null
             },
         )
+    }
+}
+
+private fun openSferumInMax(context: android.content.Context) {
+    val maxIntent = Intent(Intent.ACTION_VIEW, Uri.parse("max://max.ru/sferum_bot?startapp"))
+    try {
+        context.startActivity(maxIntent)
+    } catch (_: Exception) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://web.max.ru/sferum_bot?startapp")))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Не удалось открыть Сферум", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
